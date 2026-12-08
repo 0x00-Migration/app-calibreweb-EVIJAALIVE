@@ -144,6 +144,19 @@ function proxy(req, res, target) {
 
 let ready = false
 let target = null
+// A page asked for before Calibre-Web is up waits for it (up to a minute) instead of getting a placeholder: the
+// window shows its first page load and does not reload itself, so a placeholder would stay on screen.
+const readyWaiters = []
+function untilReady(ms) {
+  if (ready && target) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    readyWaiters.push(() => {
+      clearTimeout(timer)
+      resolve(true)
+    })
+  })
+}
 
 const server = createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost')
@@ -163,8 +176,11 @@ const server = createServer((req, res) => {
     return
   }
   if (!ready || !target) {
-    res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' })
-    res.end('<!doctype html><title>Calibre-Web</title><p role="status">Calibre-Web is starting.</p>')
+    untilReady(60000).then((up) => {
+      if (up) return proxy(req, res, target)
+      res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><title>Calibre-Web</title><p role="status">Calibre-Web is starting.</p>')
+    })
     return
   }
   proxy(req, res, target)
@@ -221,6 +237,7 @@ try {
   spawnCalibre(target)
   await waitForCalibre(target)
   ready = true
+  for (const wake of readyWaiters.splice(0)) wake()
   log(`ready (data ${dataDir})`)
 } catch (error) {
   fail(error instanceof Error ? error.stack || error.message : String(error))
